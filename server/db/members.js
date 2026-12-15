@@ -66,7 +66,7 @@ export async function findMember(studentId) {
 
   const rows = (
     await d.query(
-      `SELECT * FROM members WHERE student_id = $1 ORDER BY date_joined DESC NULLS LAST`,
+      `SELECT * FROM members WHERE student_id = $1`,
       [sid]
     )
   ).rows
@@ -75,13 +75,20 @@ export async function findMember(studentId) {
 
   const best = { ...rows[0] }
   let bestExpiry = parseDate(best.expiry_date)
+  let bestJoined = parseDate(best.date_joined)
   for (const row of rows) {
     const expiry = parseDate(row.expiry_date)
     if (expiry && (!bestExpiry || expiry > bestExpiry)) {
       bestExpiry = expiry
       best.expiry_date = row.expiry_date
     }
-    if (!best.date_joined && row.date_joined) best.date_joined = row.date_joined
+    const joined = parseDate(row.date_joined)
+    if (joined && (!bestJoined || joined > bestJoined)) {
+      bestJoined = joined
+      best.date_joined = row.date_joined
+    } else if (!best.date_joined && row.date_joined) {
+      best.date_joined = row.date_joined
+    }
     if (!best.level && row.level) best.level = row.level
     if (!best.gender && row.gender) best.gender = row.gender
     if (!best.faculty && row.faculty) best.faculty = row.faculty
@@ -109,18 +116,16 @@ export async function pruneMembers(members, spreadsheetLabel) {
 
 export async function getAllMembersMap() {
   const d = getPool()
-  const rows = (
-    await d.query(
-      'SELECT * FROM members ORDER BY date_joined DESC NULLS LAST'
-    )
-  ).rows
+  const rows = (await d.query('SELECT * FROM members')).rows
   const map = {}
+  const joinedDates = {}
 
   for (const row of rows) {
     const sid = row.student_id
     if (!sid) continue
 
     const expiry = parseDate(row.expiry_date)
+    const joined = parseDate(row.date_joined)
 
     if (!map[sid]) {
       map[sid] = {
@@ -132,13 +137,20 @@ export async function getAllMembersMap() {
         gender: row.gender,
         faculty: row.faculty,
       }
+      joinedDates[sid] = joined
     } else {
       const existing = map[sid]
       const existingExpiry = parseDate(existing.expiryDate)
       if (expiry && (!existingExpiry || expiry > existingExpiry)) {
         existing.expiryDate = row.expiry_date
       }
-      if (!existing.dateJoined && row.date_joined) existing.dateJoined = row.date_joined
+      const existingJoined = joinedDates[sid]
+      if (joined && (!existingJoined || joined > existingJoined)) {
+        joinedDates[sid] = joined
+        existing.dateJoined = row.date_joined
+      } else if (!existing.dateJoined && row.date_joined) {
+        existing.dateJoined = row.date_joined
+      }
       if (!existing.level && row.level) existing.level = row.level
       if (!existing.gender && row.gender) existing.gender = row.gender
       if (!existing.faculty && row.faculty) existing.faculty = row.faculty
@@ -158,15 +170,37 @@ export async function clearAllMembers() {
 }
 
 export async function pruneStaleMemberRows() {
-  const res = await getPool().query(
-    `DELETE FROM members AS m
-     USING members AS m2
-     WHERE m.student_id = m2.student_id
-       AND m.date_joined IS NOT NULL
-       AND m2.date_joined IS NOT NULL
-       AND m.date_joined < m2.date_joined`
-  )
-  return res.rowCount
+  const d = getPool()
+  const rows = (await d.query(
+    `SELECT student_id, date_joined, source_spreadsheet
+     FROM members
+     WHERE date_joined IS NOT NULL AND date_joined != ''`
+  )).rows
+
+  const latest = new Map()
+  for (const row of rows) {
+    const parsed = parseDate(row.date_joined)
+    if (!parsed) continue
+    const prev = latest.get(row.student_id)
+    if (!prev || parsed > prev) latest.set(row.student_id, parsed)
+  }
+
+  const toDelete = []
+  for (const row of rows) {
+    const best = latest.get(row.student_id)
+    const parsed = parseDate(row.date_joined)
+    if (!best || !parsed) continue
+    if (parsed < best) toDelete.push([row.student_id, row.date_joined, row.source_spreadsheet])
+  }
+
+  for (const [sid, joined, src] of toDelete) {
+    await d.query(
+      `DELETE FROM members WHERE student_id = $1 AND date_joined = $2 AND source_spreadsheet = $3`,
+      [sid, joined, src]
+    )
+  }
+
+  return toDelete.length
 }
 
 export async function getMemberCount() {
