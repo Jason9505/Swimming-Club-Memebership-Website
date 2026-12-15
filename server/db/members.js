@@ -169,39 +169,7 @@ export async function clearAllMembers() {
   await getPool().query('DELETE FROM members')
 }
 
-export async function pruneStaleMemberRows() {
-  const d = getPool()
-  const rows = (await d.query(
-    `SELECT student_id, date_joined, source_spreadsheet
-     FROM members
-     WHERE date_joined IS NOT NULL AND date_joined != ''`
-  )).rows
 
-  const latest = new Map()
-  for (const row of rows) {
-    const parsed = parseDate(row.date_joined)
-    if (!parsed) continue
-    const prev = latest.get(row.student_id)
-    if (!prev || parsed > prev) latest.set(row.student_id, parsed)
-  }
-
-  const toDelete = []
-  for (const row of rows) {
-    const best = latest.get(row.student_id)
-    const parsed = parseDate(row.date_joined)
-    if (!best || !parsed) continue
-    if (parsed < best) toDelete.push([row.student_id, row.date_joined, row.source_spreadsheet])
-  }
-
-  for (const [sid, joined, src] of toDelete) {
-    await d.query(
-      `DELETE FROM members WHERE student_id = $1 AND date_joined = $2 AND source_spreadsheet = $3`,
-      [sid, joined, src]
-    )
-  }
-
-  return toDelete.length
-}
 
 export async function getMemberCount() {
   const res = await getPool().query('SELECT COUNT(DISTINCT student_id)::int as count FROM members')
